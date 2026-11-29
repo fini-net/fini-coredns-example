@@ -2,6 +2,7 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fini-net/fini-coredns-example/badge)](https://scorecard.dev/viewer/?uri=github.com/fini-net/fini-coredns-example)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11155/badge)](https://www.bestpractices.dev/projects/11155)
+[![codecov](https://codecov.io/gh/fini-net/fini-coredns-example/graph/badge.svg)](https://codecov.io/gh/fini-net/fini-coredns-example)
 [![GitHub release](https://img.shields.io/github/release/fini-net/fini-coredns-example/all.svg)](https://github.com/fini-net/fini-coredns-example/releases)
 ![GitHub Issues](https://img.shields.io/github/issues/fini-net/fini-coredns-example)
 ![GitHub Pull Requests](https://img.shields.io/github/issues-pr/fini-net/fini-coredns-example)
@@ -194,6 +195,12 @@ ok  	github.com/fini-net/fini-coredns-example/test	0.220s
 The test suite validates specific DNS records including A, AAAA, CNAME, TXT,
 NS, and MX records across both example domains. Tests require the container to
 be running first via `just run_con` or direct `podman` commands.
+
+Run `just test_dns_cover` for a local coverage report. In CI the
+[Go coverage workflow](.github/workflows/codecov.yml) builds the container,
+runs the same tests, and uploads coverage to
+[Codecov](https://codecov.io/gh/fini-net/fini-coredns-example) using OIDC
+authentication - no upload token secret is required.
 
 ## Standards Compliance
 
