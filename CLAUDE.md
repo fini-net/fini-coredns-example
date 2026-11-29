@@ -20,6 +20,8 @@ All development tasks are managed through `just` commands. Run `just` to see ava
 - `just build_con` - Build container with Podman
 - `just run_con` - Run container locally (DNS server on port 1029)
 - `just test_con` - Test containerized DNS server with dig
+- `just test_dns` - Run Go DNS tests against the running container
+- `just test_dns_cover` - Run Go DNS tests with a coverage report
 - `just clean_con` - Stop and remove test container
 - `just ghcr_push` - Push container to GitHub Container Registry
 

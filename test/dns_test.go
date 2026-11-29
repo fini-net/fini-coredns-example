@@ -1,12 +1,62 @@
 package test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+const (
+	// timeout bounds how long checkContainer waits for the container
+	// to answer, with slack for a slow CI runner to start CoreDNS.
+	timeout = 30 * time.Second
+)
+
+// TestRecord defines a DNS record to test
+type TestRecord struct {
+	Name     string
+	Type     uint16
+	Expected []string
+	Desc     string
+}
+
+// checkContainer verifies the CoreDNS container is already running
+func checkContainer(t *testing.T) {
+	t.Helper()
+
+	// A response only counts as ready when the query succeeds - a
+	// SERVFAIL during startup is not readiness.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// lastProblem holds the outcome of the most recent probe so the
+	// failure message can distinguish "not running" (connection error)
+	// from "running but misconfigured" (SERVFAIL and friends).
+	var lastProblem string
+	for {
+		r, err := queryDNS("example.com", dns.TypeA)
+		if err == nil && r.Rcode == dns.RcodeSuccess {
+			return // Container is ready
+		}
+		if err != nil {
+			lastProblem = err.Error()
+		} else {
+			lastProblem = "DNS rcode " + dns.RcodeToString[r.Rcode]
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("Container is not ready on port %s after %s (last attempt: %s). Please start it with: just run_con",
+				containerPort, timeout, lastProblem)
+		case <-time.After(500 * time.Millisecond):
+			// wait for the next retry
+		}
+	}
+}
 
 // TestDNSRecords tests specific DNS records against the container
 func TestDNSRecords(t *testing.T) {
