@@ -117,6 +117,13 @@ test_dns_single TEST:
 	@echo "{{BLUE}}Make sure container is running: just run_con{{NORMAL}}"
 	go test ./test -v -run {{TEST}}
 
+# run tests with coverage (requires container to be running)
+[group('container_test')]
+test_dns_cover:
+	@echo "{{BLUE}}Make sure container is running: just run_con{{NORMAL}}"
+	go test ./test -v -race -covermode=atomic -coverprofile=coverage.out
+	go tool cover -func=coverage.out
+
 # show internal justfile variables
 [group('Utility')]
 @debug:

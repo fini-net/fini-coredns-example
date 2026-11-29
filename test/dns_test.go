@@ -2,8 +2,6 @@ package test
 
 import (
 	"context"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,10 +11,9 @@ import (
 )
 
 const (
-	containerName = "coredns-test"
-	containerPort = "1029"
-	dnsServer     = "127.0.0.1:" + containerPort
-	timeout       = 30 * time.Second
+	// timeout bounds how long checkContainer waits for the container
+	// to answer, with slack for a slow CI runner to start CoreDNS.
+	timeout = 30 * time.Second
 )
 
 // TestRecord defines a DNS record to test
@@ -31,74 +28,34 @@ type TestRecord struct {
 func checkContainer(t *testing.T) {
 	t.Helper()
 
-	// Check if container is running on the expected port
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// A response only counts as ready when the query succeeds - a
+	// SERVFAIL during startup is not readiness.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	// lastProblem holds the outcome of the most recent probe so the
+	// failure message can distinguish "not running" (connection error)
+	// from "running but misconfigured" (SERVFAIL and friends).
+	var lastProblem string
 	for {
+		r, err := queryDNS("example.com", dns.TypeA)
+		if err == nil && r.Rcode == dns.RcodeSuccess {
+			return // Container is ready
+		}
+		if err != nil {
+			lastProblem = err.Error()
+		} else {
+			lastProblem = "DNS rcode " + dns.RcodeToString[r.Rcode]
+		}
+
 		select {
 		case <-ctx.Done():
-			t.Fatal("Container is not responding on port " + containerPort + ". Please start it with: podman run -d --name corednstest -p 1029:53/udp fini-coredns-example")
-		default:
-			_, err := queryDNS("example.com", dns.TypeA)
-			if err == nil {
-				return // Container is ready
-			}
-			time.Sleep(500 * time.Millisecond)
+			t.Fatalf("Container is not ready on port %s after %s (last attempt: %s). Please start it with: just run_con",
+				containerPort, timeout, lastProblem)
+		case <-time.After(500 * time.Millisecond):
+			// wait for the next retry
 		}
 	}
-}
-
-// queryDNS performs a DNS query and returns the results
-func queryDNS(name string, qtype uint16) (*dns.Msg, error) {
-	c := new(dns.Client)
-	c.Timeout = 5 * time.Second
-
-	m := new(dns.Msg)
-	m.SetQuestion(dns.Fqdn(name), qtype)
-	m.RecursionDesired = true
-
-	r, _, err := c.Exchange(m, dnsServer)
-	if err != nil {
-		return nil, err
-	}
-
-	return r, nil
-}
-
-// extractAnswers extracts answer values from DNS response
-func extractAnswers(r *dns.Msg, qtype uint16) []string {
-	var answers []string
-	for _, ans := range r.Answer {
-		switch qtype {
-		case dns.TypeA:
-			if a, ok := ans.(*dns.A); ok {
-				answers = append(answers, a.A.String())
-			}
-		case dns.TypeAAAA:
-			if aaaa, ok := ans.(*dns.AAAA); ok {
-				answers = append(answers, aaaa.AAAA.String())
-			}
-		case dns.TypeCNAME:
-			if cname, ok := ans.(*dns.CNAME); ok {
-				answers = append(answers, strings.TrimSuffix(cname.Target, "."))
-			}
-		case dns.TypeMX:
-			if mx, ok := ans.(*dns.MX); ok {
-				answers = append(answers, fmt.Sprintf("%d %s", mx.Preference,
-					strings.TrimSuffix(mx.Mx, ".")))
-			}
-		case dns.TypeTXT:
-			if txt, ok := ans.(*dns.TXT); ok {
-				answers = append(answers, strings.Join(txt.Txt, ""))
-			}
-		case dns.TypeNS:
-			if ns, ok := ans.(*dns.NS); ok {
-				answers = append(answers, strings.TrimSuffix(ns.Ns, "."))
-			}
-		}
-	}
-	return answers
 }
 
 // TestDNSRecords tests specific DNS records against the container

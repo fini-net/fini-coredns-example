@@ -1,0 +1,75 @@
+name: Go tests with Codecov coverage
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# global permissions
+permissions: {}
+
+jobs:
+  coverage:
+    name: Test Go DNS harness with coverage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # mint the OIDC token used for tokenless Codecov uploads
+      id-token: write
+
+    steps:
+      # Egress policy is audit-only because this job talks to docker.io
+      # (coredns base image), proxy.golang.org (Go modules), and
+      # codecov.io (coverage upload), which is too broad a surface for
+      # a stable allowlist. This matches the CodeQL/zizmor workflows.
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # Build the same container that ships to ghcr so the tests
+      # exercise the actual artifact.
+      - name: Build coredns container
+        run: podman build -t fini-coredns-example:ci .
+
+      - name: Run coredns container
+        run: podman run -d --name corednstest -p 1029:53/udp fini-coredns-example:ci --conf /etc/Corefile
+
+      # checkContainer polls until the DNS server answers (for up to
+      # 30 seconds), so no separate readiness step is needed.
+      - name: Run Go tests with coverage
+        run: |
+          go test ./test -v -race -covermode=atomic -coverprofile=coverage.out
+          go tool cover -func=coverage.out
+
+      # Helpful when a test fails: the runner is ephemeral, so this is
+      # the only place to see what CoreDNS itself logged.
+      - name: Show container logs
+        if: failure()
+        run: podman logs corednstest
+
+      # Upload via OIDC: no CODECOV_TOKEN secret to manage. This relies
+      # on the Codecov GitHub App being installed for the repo. Fork PRs
+      # cannot mint the OIDC token (id-token: write is withheld) and the
+      # action falls back to a tokenless upload, so upload problems on
+      # fork PRs must not fail their CI; same-repo runs stay fail-loud.
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          files: coverage.out
+          fail_ci_if_error: ${{ github.event.pull_request.head.repo.fork != true }}

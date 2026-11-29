@@ -20,6 +20,8 @@ All development tasks are managed through `just` commands. Run `just` to see ava
 - `just build_con` - Build container with Podman
 - `just run_con` - Run container locally (DNS server on port 1029)
 - `just test_con` - Test containerized DNS server with dig
+- `just test_dns` - Run Go DNS tests against the running container
+- `just test_dns_cover` - Run Go DNS tests with a coverage report
 - `just clean_con` - Stop and remove test container
 - `just ghcr_push` - Push container to GitHub Container Registry
 
@@ -69,11 +71,16 @@ All example domains and IP addresses comply with:
 
 - **Markdown Linting**: Runs automatically via GitHub Actions using markdownlint-cli2
 - **Security Scanning**: Checkov analysis via GitHub Actions
+- **Test Coverage**: Go test coverage uploaded to Codecov via GitHub Actions (OIDC auth)
 - **Configuration**: `.markdownlint.yml` defines linting rules
 
 ## Testing
 
-Currently manual testing via `dig` queries. Test the running DNS server:
+The Go test suite in `test/` validates DNS responses from the running
+container with `just test_dns` (or `just test_dns_cover` for a local
+coverage report). In CI the container is built, the tests run with
+coverage, and the report is uploaded to Codecov. Manual spot checks
+via `dig` queries still work against the running DNS server:
 
 ```bash
 dig @localhost -p 1029 www.example.com

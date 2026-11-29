@@ -1,0 +1,20 @@
+# Codecov configuration for the Go DNS test harness in test/.
+#
+# Coverage measures the Go helpers that query the containerized
+# CoreDNS server (see test/dns.go); the DNSControl JavaScript and
+# zone files are not Go and are not part of coverage.
+#
+# Status is informational: reports are visible on PRs without
+# blocking merges, which suits an example/demo repo.
+
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+comment:
+  layout: "reach, diff, flags, files"
