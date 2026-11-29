@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	containerName = "coredns-test"
 	containerPort = "1029"
 	dnsServer     = "127.0.0.1:" + containerPort
 	timeout       = 30 * time.Second
@@ -35,20 +34,24 @@ type TestRecord struct {
 func checkContainer(t *testing.T) {
 	t.Helper()
 
-	// Check if container is running on the expected port
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Wait for the container to answer, with enough slack for a slow
+	// CI runner to finish starting the DNS server. A response only
+	// counts as ready when the query succeeds - a SERVFAIL during
+	// startup is not readiness.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	for {
+		r, err := queryDNS("example.com", dns.TypeA)
+		if err == nil && r.Rcode == dns.RcodeSuccess {
+			return // Container is ready
+		}
+
 		select {
 		case <-ctx.Done():
-			t.Fatal("Container is not responding on port " + containerPort + ". Please start it with: podman run -d --name corednstest -p 1029:53/udp fini-coredns-example")
-		default:
-			_, err := queryDNS("example.com", dns.TypeA)
-			if err == nil {
-				return // Container is ready
-			}
-			time.Sleep(500 * time.Millisecond)
+			t.Fatal("Container is not responding on port " + containerPort + ". Please start it with: just run_con")
+		case <-time.After(500 * time.Millisecond):
+			// wait for the next retry
 		}
 	}
 }

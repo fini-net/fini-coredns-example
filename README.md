@@ -200,7 +200,9 @@ Run `just test_dns_cover` for a local coverage report. In CI the
 [Go coverage workflow](.github/workflows/codecov.yml) builds the container,
 runs the same tests, and uploads coverage to
 [Codecov](https://codecov.io/gh/fini-net/fini-coredns-example) using OIDC
-authentication - no upload token secret is required.
+authentication - no upload token secret is required. Note that this repo's Go
+code is the test harness itself, so coverage measures the DNS query/answer
+helpers in `test/dns.go` rather than any production code or the zone data.
 
 ## Standards Compliance
 
