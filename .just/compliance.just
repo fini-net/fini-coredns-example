@@ -134,7 +134,7 @@ compliance_check:
     # Single fetch shared with the [gh,openssf] Code-Review check below.
     rulesets=$(gh api 'repos/{owner}/{repo}/rulesets' 2>/dev/null || echo '[]')
     active_ruleset_ids=$(echo "$rulesets" | jq -r '.[] | select(.enforcement == "active" and .target == "branch") | .id')
-    if echo "$active_ruleset_ids" | grep -q .; then
+    if [[ -n "$active_ruleset_ids" ]]; then
         echo "{{GREEN}}[gh] You have branch protection enabled, keeping the main branch safe from accidents.{{NORMAL}}"
     else
         echo "{{RED}}[gh] You do NOT have branch protection enabled.  Living dangerously, are we?{{NORMAL}}"
@@ -215,7 +215,12 @@ compliance_check:
     # reusing the same rulesets fetch instead of re-hitting the API)
     code_review_ok=false
     for id in $active_ruleset_ids; do
-        if gh api "repos/{owner}/{repo}/rulesets/$id" --jq '.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count > 0 or .parameters.dismiss_stale_reviews_on_push or .parameters.require_code_owner_review' 2>/dev/null | grep -q true; then
+        # Captured rather than piped (SC2337: `grep -q` fed by a pipe
+        # races under pipefail); `|| true` keeps a gh failure (auth, API
+        # error) as an empty result - a non-match - instead of tripping
+        # `set -e`.
+        result=$(gh api "repos/{owner}/{repo}/rulesets/$id" --jq '.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count > 0 or .parameters.dismiss_stale_reviews_on_push or .parameters.require_code_owner_review' 2>/dev/null || true)
+        if grep -q true <<< "$result"; then
             code_review_ok=true
             break
         fi

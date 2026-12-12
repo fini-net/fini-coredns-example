@@ -551,7 +551,7 @@ copilot_rollback:
             fi
             # URL-decode the safe path back to original file path
             # (reversible unlike the old _ for / approach)
-            if echo "$safe_path" | grep -qE '%2F|%5F|%25'; then
+            if grep -qE '%2F|%5F|%25' <<< "$safe_path"; then
                 target_file=$(echo "$safe_path" | sed 's|%5F|_|g; s|%2F|/|g; s|%25|%|g')
             else
                 # Legacy fallback: old backups used _ for / replacement
