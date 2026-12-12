@@ -615,6 +615,177 @@ guard_selftest() {
 	fi
 }
 
+# dedupe_selftest: pin the manifest generator's version dedupe - the
+# fix for duplicate same-version entries minted by review-fix commits
+# that reuse the branch's vX.Y token (one bump per PR). The walk is
+# newest-first, so the first entry per vX.Y must be that version's
+# FINAL state; older same-token states (branch-only intermediates
+# squash merges never land on main) must drop, tokenless commits must
+# keep checksum-only dedupe, and a tokenless commit must never shadow
+# an older tokened entry. Drives the REAL generate_checksums.sh in
+# scratch sandboxes (the guard_selftest precedent) and asserts the
+# emitted JSON with jq. The sandbox copies are of the CURRENT
+# generator and clean-template.just, so a CLEANED_FILES edit that
+# forgot its rm-line partner fails every scenario here too.
+dedupe_selftest() {
+	local reasons=()
+	local root sb rc
+
+	# git drives the mini repos and jq asserts on the generated
+	# manifest; the generator itself hard-requires both. A skip cannot
+	# silently pass in the environment that gates PRs (the guard_selftest
+	# convention)
+	if ! command -v git &>/dev/null || ! command -v jq &>/dev/null; then
+		if [[ "${CI:-}" == "true" ]]; then
+			echo -e "${RED}✗${NORMAL} dedupe_selftest - git/jq missing in CI"
+			(( failed += 1 ))
+		else
+			echo -e "${YELLOW}!${NORMAL} dedupe_selftest - git/jq not installed, version-dedupe coverage skipped"
+		fi
+		return 0
+	fi
+
+	root=$(mktemp -d)
+
+	# One sandbox: guard-satisfying inputs (real generator, common.sh,
+	# clean-template.just, synthetic version pair) plus a tracked
+	# .just module and lib script so both ls-files arrays stay
+	# non-empty (the macOS bash 3.2 set -u note in guard_selftest)
+	new_dedupe_repo() {
+		local dir="$root/$1"
+		mkdir -p "$dir/.just/lib"
+		cp "$SCRIPT_DIR/generate_checksums.sh" "$SCRIPT_DIR/common.sh" "$dir/.just/lib/"
+		cp "$SCRIPT_DIR/../clean-template.just" "$dir/.just/"
+		printf '# PR create v9.9\n' >"$dir/.just/gh-process.just"
+		printf '# synthetic notes\n\n### v9.9 - selftest entry\n' >"$dir/.just/RELEASE_NOTES.md"
+		git -C "$dir" init -q
+		git -C "$dir" add .just/lib/common.sh
+		git -C "$dir" -c user.email=selftest@local -c user.name=selftest \
+			commit -qm 'chore: import the shared lib'
+		printf '%s' "$dir"
+	}
+
+	# Commit the sample module with content $2 under subject $3
+	commit_sample() {
+		local dir="$1" content="$2" subject="$3"
+		printf '%s\n' "$content" >"$dir/.just/sample.just"
+		git -C "$dir" add .just/sample.just
+		git -C "$dir" -c user.email=selftest@local -c user.name=selftest \
+			commit -qm "$subject"
+	}
+
+	# Run the real generator, capturing rc/stdout/stderr
+	run_generate() {
+		rc=0
+		(cd "$1" && bash .just/lib/generate_checksums.sh) >"$root/out.json" 2>"$root/err.txt" || rc=$?
+	}
+
+	# sha256 of a one-line content string, via the shared helper
+	checksum_of() {
+		printf '%s\n' "$1" >"$root/sum_input"
+		compute_checksum "$root/sum_input"
+	}
+
+	expect_gen_ok() {
+		if [[ $rc -ne 0 ]]; then
+			reasons+=("$1: generator exited $rc: $(tail -1 "$root/err.txt" 2>/dev/null || true)")
+		fi
+	}
+
+	expect_length() {
+		local got
+		got=$(jq '.files[".just/sample.just"].versions | length' "$root/out.json")
+		[[ "$got" == "$2" ]] || reasons+=("$1: $got entries (want $2)")
+	}
+
+	expect_versions() {
+		local got
+		got=$(jq -c '.files[".just/sample.just"].versions | map(.version)' "$root/out.json")
+		[[ "$got" == "$2" ]] || reasons+=("$1: version list is $got (want $2)")
+	}
+
+	expect_entry_checksum() {
+		local got
+		got=$(jq -r --arg fp ".just/sample.just" --argjson i "$2" \
+			'.files[$fp].versions[$i].checksum' "$root/out.json")
+		[[ "$got" == "$3" ]] || reasons+=("$1: entry $2 checksum is $got (want $3)")
+	}
+
+	expect_absent_checksum() {
+		if jq -e --arg c "$2" \
+			'.files[".just/sample.just"].versions | any(.checksum == $c)' \
+			"$root/out.json" >/dev/null; then
+			reasons+=("$1: a dropped state's checksum is still in the manifest")
+		fi
+	}
+
+	expect_latest() {
+		local got
+		got=$(jq '.files[".just/sample.just"].versions[0].is_latest' "$root/out.json")
+		[[ "$got" == "true" ]] || reasons+=("$1: entry 0 is_latest is $got (want true)")
+	}
+
+	# Review fixes reuse the same vX.Y token: only the version's
+	# final state may appear, as a single entry
+	sb=$(new_dedupe_repo reuse)
+	commit_sample "$sb" "v9.8 state A" "🤜 [just] gh-process v9.8 first"
+	commit_sample "$sb" "v9.8 state B" "🩹 [just] gh-process v9.8 review fix"
+	commit_sample "$sb" "v9.9 state C" "🤜 [just] gh-process v9.9 bump"
+	commit_sample "$sb" "tokenless state D" "tidy the sample module"
+	run_generate "$sb"
+	expect_gen_ok "same-version reuse"
+	expect_length "same-version reuse" 3
+	expect_versions "same-version reuse" '["","v9.9","v9.8"]'
+	expect_entry_checksum "same-version reuse" 2 "$(checksum_of "v9.8 state B")"
+	expect_absent_checksum "same-version reuse" "$(checksum_of "v9.8 state A")"
+	expect_latest "same-version reuse"
+
+	# Tokenless commits keep checksum-only dedupe - both states appear
+	sb=$(new_dedupe_repo tokenless)
+	commit_sample "$sb" "first shape" "no token in sight"
+	commit_sample "$sb" "second shape" "still no token"
+	run_generate "$sb"
+	expect_gen_ok "tokenless history"
+	expect_length "tokenless history" 2
+	expect_versions "tokenless history" '["",""]'
+
+	# A revert re-introduces earlier content: the checksum dedupe
+	# still collapses it (the newest copy wins the entry)
+	sb=$(new_dedupe_repo revert)
+	commit_sample "$sb" "one" "🤜 [just] gh-process v9.7 start"
+	commit_sample "$sb" "two" "docs tweak, no token"
+	commit_sample "$sb" "one" "revert to the earlier state"
+	run_generate "$sb"
+	expect_gen_ok "revert dedupe"
+	expect_length "revert dedupe" 2
+	expect_entry_checksum "revert dedupe" 0 "$(checksum_of "one")"
+	expect_entry_checksum "revert dedupe" 1 "$(checksum_of "two")"
+
+	# A tokenless commit never shadows an older tokened entry: the
+	# older state survives with its version label
+	sb=$(new_dedupe_repo older_token)
+	commit_sample "$sb" "one" "🤜 [just] gh-process v9.7 start"
+	commit_sample "$sb" "two" "no token here"
+	run_generate "$sb"
+	expect_gen_ok "older token"
+	expect_length "older token" 2
+	expect_versions "older token" '["","v9.7"]'
+
+	rm -rf "$root"
+
+	if [[ ${#reasons[@]} -eq 0 ]]; then
+		echo -e "${GREEN}✓${NORMAL} dedupe_selftest"
+		(( passed += 1 ))
+	else
+		echo -e "${RED}✗${NORMAL} dedupe_selftest"
+		local reason
+		for reason in "${reasons[@]}"; do
+			echo "    $reason"
+		done
+		(( failed += 1 ))
+	fi
+}
+
 # semver_selftest: pin the #436 release comparator beyond fixture reach.
 # The release fixtures exercise only a few comparator branches
 # (confirm, decline, stable-after-rc, equal +build, short form), so
@@ -626,6 +797,7 @@ guard_selftest() {
 # and the compliance pattern extraction). A moved or reworded marker
 # comment breaks the extraction, and that break is the feature - it
 # is how drift gets caught (Claude review of #439, item 1).
+# shellcheck disable=SC2016  # the echo lines in this function emit literal bash into the driver - the harness must not expand them
 semver_selftest() {
 	local reasons=()
 	local root extracted driver battery_err rc
@@ -922,6 +1094,7 @@ run_recipe_test() {
 }
 
 # Update-script mode (legacy): drive a patched copy of template_update.sh
+# shellcheck disable=SC2016  # the sed pin below keeps $(mktemp) literal for the pattern match
 run_update_test() {
 	local test_name="$1"
 	local test_dir="$2"
@@ -962,9 +1135,27 @@ run_update_test() {
 	local test_script="$workspace/test_update.sh"
 	# Escape pipe characters in workspace path to prevent sed command breaking
 	local escaped_workspace="${workspace//|/\\|}"
-	sed 's|readonly MANIFEST_FILE=\$(mktemp)|readonly MANIFEST_FILE="'"$escaped_workspace"'/manifest.json"|g' \
+	# template_update.sh assigns MANIFEST_FILE before the readonly mark
+	# (SC2155), so the pin targets the bare assignment line; the readonly
+	# on the next line still applies in the fixture.
+	sed 's|^MANIFEST_FILE=\$(mktemp)$|MANIFEST_FILE="'"$escaped_workspace"'/manifest.json"|g' \
 		"$SCRIPT_DIR/template_update.sh" > "$test_script"
 	chmod +x "$test_script"
+
+	# Drift guard for the pin above: if the MANIFEST_FILE assignment in
+	# template_update.sh ever changes form, the sed silently matches
+	# nothing and the fixture fetches into a real mktemp path, failing
+	# far away in verify_expected_state. Fail here, pointing at the
+	# cause (the pointed-message contract of the CLEANED_FILES drift
+	# guard in generate_checksums.sh).
+	if ! grep -qF "MANIFEST_FILE=\"$workspace/manifest.json\"" "$test_script"; then
+		echo -e "${RED}✗${NORMAL} $test_name"
+		echo "    fixture pin failed: the MANIFEST_FILE assignment in template_update.sh no longer matches the sed pattern above - update both together"
+		(( failed += 1 ))
+		cd - >/dev/null
+		rm -rf "$workspace"
+		return 0
+	fi
 
 	# Capture output
 	local output
@@ -1021,6 +1212,12 @@ main() {
 	# regressed extraction pattern would sail through every green run
 	# (review of #438, #381)
 	guard_selftest
+
+	# Drive the generator's version dedupe through the same sandboxes:
+	# review-fix commits reuse the branch's vX.Y token, and without
+	# this coverage a regressed dedupe would mint duplicate same-
+	# version entries again (the #493 checksum-churn fix)
+	dedupe_selftest
 
 	# Pin the #436 release comparator's precedence rules beyond fixture
 	# reach: the release fixtures drive only a few compare branches,
