@@ -9,6 +9,8 @@ import? '.just/claude.just'
 import? '.just/shellcheck.just'
 # github process recipes carried over from the template repo
 import? '.just/gh-process.just'
+import? '.just/compliance.just'
+import? '.just/hooks.just'
 
 # we could split this justfile up more but I wanted to keep the
 # most interesting parts of the demo in this file.
