@@ -13,13 +13,15 @@
 #     tests never touch the recipe-level gates)
 #
 # Fixture layout is shared: input/, manifest.json, template_versions/,
-# expected_output.txt, expected_state/. Recipe fixtures add:
+# expected_output.txt, expected_state/, and stdin (the answer to a prompt;
+# absent means end of input). Recipe fixtures add:
 #
 #   recipe         - required: recipe to run, first word is the recipe name
 #                     and remaining words are its arguments (e.g.
 #                     "checksums_verify" or "checksums_diff ../evil.txt")
 #   expected_exit  - optional: expected exit code (default 0 for recipe
-#                     mode; update-script mode ignores failures as before)
+#                     mode; update-script mode checks it when the file is
+#                     present and otherwise does not check it, as before)
 #   modules        - optional: space-separated .just module basenames to
 #                     copy into the workspace and import (default:
 #                     "template-sync"; e.g. "gh-process" or "claude
@@ -1157,27 +1159,44 @@ run_update_test() {
 		return 0
 	fi
 
-	# Capture output
-	local output
-	output=$("$test_script" 2>&1 || true)
+	# Capture output. stdin comes from the fixture's `stdin` file when
+	# present, else /dev/null (the run_recipe_test convention): the justfile
+	# import prompt (#500) reads stdin, so a run can never hang on a TTY
+	# waiting for input, and a fixture without a `stdin` file is how the
+	# end-of-input answer - what a scripted sync gets - is tested
+	local output actual_exit=0
+	local stdin_file="/dev/null"
+	[[ -f "$test_dir/stdin" ]] && stdin_file="$test_dir/stdin"
+	# The exit status is kept (it is not swallowed with `|| true`): a
+	# fixture `expected_exit` file opts in to checking it, as in recipe mode
+	output=$("$test_script" 2>&1 < "$stdin_file") || actual_exit=$?
 
 	# Check expected output and state through the shared helpers, so
 	# the two runner modes cannot drift (#376/#377)
 	match_expected_output "$output" "$test_dir" "$test_name"
 	verify_expected_state "$workspace" "$test_dir"
 
+	# Optional exit-code check: a fixture `expected_exit` file. Without
+	# the file the exit code is not checked, as before
+	local expected_exit="" exit_ok=true
+	if [[ -f "$test_dir/expected_exit" ]]; then
+		expected_exit=$(cat "$test_dir/expected_exit")
+		[[ "$actual_exit" == "$expected_exit" ]] || exit_ok=false
+	fi
+
 	# Cleanup
 	cd - >/dev/null
 	rm -rf "$workspace"
 
 	# Report result
-	if [[ "$output_ok" == true && "$state_ok" == true ]]; then
+	if [[ "$output_ok" == true && "$state_ok" == true && "$exit_ok" == true ]]; then
 		echo -e "${GREEN}✓${NORMAL} $test_name"
 		(( passed += 1 ))
 	else
 		echo -e "${RED}✗${NORMAL} $test_name"
 		[[ "$output_ok" == false ]] && { echo "    Output mismatch:"; echo "$output_mismatch"; }
 		[[ "$state_ok" == false ]] && echo "    State mismatch: $state_mismatch"
+		[[ "$exit_ok" == false ]] && echo "    Exit mismatch: expected $expected_exit, got $actual_exit"
 		(( failed += 1 ))
 	fi
 }
